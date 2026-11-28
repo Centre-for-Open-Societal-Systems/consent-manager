@@ -296,6 +296,29 @@ class PartnerService(BaseService):
 
     # ── Hot path: cached verification material ───────────────────────────────
 
+    async def get_binding_material(self, partner_id: str, audience: str) -> Optional[dict]:
+        """The active binding ``partner_id`` and its active policy, if it belongs to
+        ``audience``. One audience can hold several bindings (one per data
+        controller), so a stored consent is checked against the binding it was
+        given to, not whichever binding of the audience is found first."""
+        async with async_session()() as session:
+            partner = await session.get(Partner, partner_id)
+            if (
+                partner is None
+                or partner.audience != audience
+                or partner.status != PartnerStatus.active.value
+            ):
+                return None
+            policy = (
+                await session.execute(
+                    select(PartnerPolicy).where(
+                        PartnerPolicy.partner_id == partner.id,
+                        PartnerPolicy.status == PolicyStatus.active.value,
+                    )
+                )
+            ).scalars().first()
+        return {"partner": partner, "policy": policy}
+
     async def get_verification_material(self, audience: str) -> Optional[dict]:
         """Return the active partner and its active policy by audience — cached
         per pod for the validation hot path.
