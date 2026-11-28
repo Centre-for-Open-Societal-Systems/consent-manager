@@ -27,7 +27,9 @@ from ..models import (
     ConsentArtefact,
     ConsentRequest,
     Partner,
+    PartnerPolicy,
     PartnerStatus,
+    PolicyStatus,
     RequestMethod,
     RequestStatus,
 )
@@ -69,18 +71,51 @@ class OtpConsentService(BaseService):
         return OtpService.get_component()
 
     @staticmethod
-    async def _binding(audience: str) -> Optional[Partner]:
-        """The caller's active binding, by the audience on its token. Read from the
-        database, not the hot-path cache."""
+    async def _binding(
+        audience: str, controller_id: Optional[str] = None, request_id: Optional[str] = None
+    ) -> Optional[Partner]:
+        """The caller's active binding, by the audience on its token. One audience can
+        hold several bindings (one per data controller): ``controller_id`` picks one,
+        ``request_id`` picks the binding that request was raised against. Read from
+        the database, not the hot-path cache."""
+        query = select(Partner).where(
+            Partner.audience == audience,
+            Partner.status == PartnerStatus.active.value,
+        )
+        if controller_id is not None:
+            query = query.where(Partner.controller_id == controller_id)
+        if request_id is not None:
+            query = query.join(ConsentRequest, ConsentRequest.partner_id == Partner.id).where(
+                ConsentRequest.id == request_id
+            )
         async with async_session()() as session:
-            return (
-                await session.execute(
-                    select(Partner).where(
-                        Partner.audience == audience,
-                        Partner.status == PartnerStatus.active.value,
-                    )
+            return (await session.execute(query)).scalars().first()
+
+    @staticmethod
+    async def bindings(audience: str) -> list[dict]:
+        """What the partner may ask for: its active bindings that have an active policy."""
+        async with async_session()() as session:
+            rows = await session.execute(
+                select(Partner, PartnerPolicy)
+                .join(PartnerPolicy, PartnerPolicy.partner_id == Partner.id)
+                .where(
+                    Partner.audience == audience,
+                    Partner.status == PartnerStatus.active.value,
+                    PartnerPolicy.status == PolicyStatus.active.value,
                 )
-            ).scalars().first()
+                .order_by(Partner.controller_id)
+            )
+            return [
+                {
+                    "data_controller": binding.controller_id,
+                    "allowed_data_scopes": list(policy.allowed_data_scopes or []),
+                    "allowed_purposes": list(policy.allowed_purposes or []),
+                    "allowed_subject_id_types": list(policy.allowed_subject_id_types or []),
+                    "max_validity_duration": policy.max_validity_duration,
+                    "consent_method": policy.consent_method or "partner_signed",
+                }
+                for binding, policy in rows.all()
+            ]
 
     @staticmethod
     def _visible(req: Optional[ConsentRequest], binding: Optional[Partner]) -> bool:
@@ -95,13 +130,17 @@ class OtpConsentService(BaseService):
     async def create_request(self, audience: str, username: str, data) -> ConsentRequest:
         """Raise the request (checked against the partner's policy) and send the
         subject the code."""
-        binding = await self._binding(audience)
+        # A request is for one data controller: named by its one grant, else the
+        # audience's binding.
+        grant = data.grants[0] if data.grants else None
+        scopes = grant.data_scopes if grant else data.data_scopes
+        binding = await self._binding(audience, controller_id=grant.data_controller if grant else None)
         if binding is None:
             raise LifecycleError(422, "no active partner binding")
         policy = await self.partners.get_policy(binding.id)
         if policy is None:
             raise LifecycleError(422, "no active policy")
-        if not set(data.data_scopes).issubset(set(policy.allowed_data_scopes or [])):
+        if not set(scopes).issubset(set(policy.allowed_data_scopes or [])):
             raise LifecycleError(422, "scope_exceeds_policy")
 
         now = datetime.now(timezone.utc)
@@ -128,7 +167,7 @@ class OtpConsentService(BaseService):
                 controller_id=binding.controller_id,
                 partner_id=binding.id,
                 purpose=data.purpose,
-                requested_scopes=sorted(set(data.data_scopes)),
+                requested_scopes=sorted(set(scopes)),
                 valid_from=valid_from,
                 valid_until=valid_until,
                 status=RequestStatus.pending.value,
@@ -168,7 +207,7 @@ class OtpConsentService(BaseService):
             raise LifecycleError(429, "subject_otp_limit_reached")
 
     async def get_request(self, request_id: str, audience: str) -> Optional[ConsentRequest]:
-        binding = await self._binding(audience)
+        binding = await self._binding(audience, request_id=request_id)
         async with async_session()() as session:
             req = await session.get(ConsentRequest, request_id)
         return req if self._visible(req, binding) else None
@@ -189,7 +228,7 @@ class OtpConsentService(BaseService):
 
     async def resend_otp(self, request_id: str, audience: str) -> ConsentRequest:
         """A new code for a still-pending request (the old one stops working)."""
-        binding = await self._binding(audience)
+        binding = await self._binding(audience, request_id=request_id)
         async with async_session()() as session:
             req = await session.get(ConsentRequest, request_id, with_for_update=True)
             if not self._visible(req, binding):
@@ -221,7 +260,7 @@ class OtpConsentService(BaseService):
     ) -> tuple[ConsentRequest, ConsentArtefact]:
         """Check the code and, if it is right, create the consent: the requested
         scopes narrowed to the binding's policy as it is now."""
-        binding = await self._binding(audience)
+        binding = await self._binding(audience, request_id=request_id)
         async with async_session()() as session:
             req = await session.get(ConsentRequest, request_id, with_for_update=True)
             if not self._visible(req, binding):

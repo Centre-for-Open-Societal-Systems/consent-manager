@@ -13,6 +13,7 @@ from ..schemas.otp_consent import (
     OtpConsentGranted,
     OtpRequestCreate,
     OtpRequestResponse,
+    PartnerBindingView,
     VerifyOtpRequest,
 )
 from ..services import ConsentService, LifecycleError, OtpConsentService
@@ -69,6 +70,7 @@ class OtpConsentController(BaseController):
                 responses={status_code: {"model": model}} if model else None,
             )
 
+        route("/bindings", self.bindings, "GET", list[PartnerBindingView])
         route("/consent-requests", self.create_request, "POST", OtpRequestResponse, 201)
         route("/consent-requests/{request_id}", self.get_request, "GET", OtpRequestResponse)
         # The subject's one-time code (sent when the request was raised) grants the consent.
@@ -80,6 +82,9 @@ class OtpConsentController(BaseController):
             "/consent-requests/{request_id}/resend-otp", self.resend_otp, "POST",
             OtpRequestResponse,
         )
+
+    async def bindings(self, user: PartnerUser = Depends(current_partner_user)):
+        return [PartnerBindingView(**b) for b in await self.otp_consents.bindings(user.partner_id)]
 
     async def create_request(
         self, data: OtpRequestCreate, user: PartnerUser = Depends(current_partner_user),

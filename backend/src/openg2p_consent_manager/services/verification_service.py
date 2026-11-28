@@ -324,9 +324,11 @@ class VerificationService(BaseService):
         # The presenting partner must be the one the consent was given to; the
         # partner is looked up by the consent's binding, never by the request.
         material = (
-            await self.partners.get_verification_material(partner_aud) if partner_aud else None
+            await self.partners.get_binding_material(artefact.partner_id, partner_aud)
+            if partner_aud
+            else None
         )
-        if material is None or material["partner"].id != artefact.partner_id:
+        if material is None:
             return await self._deny(
                 ReasonCode.partner_mismatch,
                 "consent_partner_id is not the partner the consent was given to",

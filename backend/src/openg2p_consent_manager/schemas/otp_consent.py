@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .common import SubjectId
 
@@ -11,6 +11,25 @@ class OtpValidity(BaseModel):
     valid_until: Optional[datetime] = None
 
 
+class OtpGrant(BaseModel):
+    """What is asked of one data controller."""
+
+    data_controller: str
+    data_scopes: List[str] = Field(..., min_length=1)
+
+
+class PartnerBindingView(BaseModel):
+    """What the partner may ask for from one data controller (its active policy)."""
+
+    data_controller: str
+    allowed_data_scopes: List[str]
+    allowed_purposes: List[str]
+    allowed_subject_id_types: List[str]
+    max_validity_duration: Optional[str] = None
+    # otp: only OTP-confirmed consents are honoured at /validate.
+    consent_method: str = "partner_signed"
+
+
 class OtpRequestCreate(BaseModel):
     """A partner-started consent request that the subject confirms with a one-time
     code. The partner is the caller's own binding (from its token), never a field."""
@@ -18,8 +37,19 @@ class OtpRequestCreate(BaseModel):
     method: Literal["otp"]
     subject_id: SubjectId
     purpose: Dict[str, Any] = Field(..., examples=[{"code": "credit-assessment"}])
-    data_scopes: List[str] = Field(..., min_length=1)
+    # Either the flat scope list (the audience's binding), or one grant naming the
+    # data controller (as the partner's /bindings lists them). One controller per request.
+    data_scopes: Optional[List[str]] = Field(None, min_length=1)
+    grants: Optional[List[OtpGrant]] = None
     validity: Optional[OtpValidity] = None
+
+    @model_validator(mode="after")
+    def _scopes_or_grant(self):
+        if (self.data_scopes is None) == (not self.grants):
+            raise ValueError("give either data_scopes or grants")
+        if self.grants and len(self.grants) > 1:
+            raise ValueError("one data controller per request: give one grant")
+        return self
 
 
 class OtpRequestResponse(BaseModel):
