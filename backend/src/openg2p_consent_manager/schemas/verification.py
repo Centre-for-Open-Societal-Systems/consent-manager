@@ -80,6 +80,8 @@ class Decision(BaseModel):
     consent_id: Optional[str] = None
     receipt_id: Optional[str] = None
     subject_id: Optional[SubjectId] = None
+    # The consent's purpose: the use the caller may make of the data.
+    purpose: Optional[Dict[str, Any]] = None
     effective_data_scopes: Optional[List[str]] = None
     valid_until: Optional[datetime] = None
     policy_version: Optional[int] = None
