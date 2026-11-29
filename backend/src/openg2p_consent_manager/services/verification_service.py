@@ -394,6 +394,7 @@ class VerificationService(BaseService):
             decision="permit", reason_code=ReasonCode.ok,
             consent_id=artefact.id, receipt_id=receipt.id if receipt else None,
             subject_id=SubjectId(type=artefact.subject_id_type, value=artefact.subject_id_value),
+            purpose=artefact.purpose,
             effective_data_scopes=sorted(effective),
             valid_until=artefact.valid_until, policy_version=policy.version,
             evaluated_at=now,
